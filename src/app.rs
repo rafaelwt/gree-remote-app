@@ -12,7 +12,8 @@ use crate::gree::protocol::{
     AcMode, AcStatus, DeviceInfo, HorizontalSwing, VerticalSwing,
 };
 use crate::gree::storage;
-use crate::tray::{TrayAction, TrayCommandHandler, TrayController, TrayState};
+use crate::single_instance::PrimaryInstance;
+use crate::tray::{self, TrayAction, TrayCommandHandler, TrayController, TrayState};
 use crate::ui::icons::{Icon, draw_icon};
 use crate::ui::theme::{
     self, BG_DEEP, BORDER, CARD_BG, CARD_INNER, ERROR, POWER_ON, TEXT_MUTED, TEXT_PRIMARY,
@@ -99,7 +100,7 @@ pub struct GreeRemoteApp {
 }
 
 impl GreeRemoteApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, instance: Option<PrimaryInstance>) -> Self {
         theme::apply_theme(&cc.egui_ctx);
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCmd>();
@@ -119,11 +120,14 @@ impl GreeRemoteApp {
                         params: vec![("Pow".to_string(), i64::from(on))],
                     },
                     TrayAction::Refresh => WorkerCmd::Refresh(device),
-                    TrayAction::ToggleWindow | TrayAction::Quit => return,
+                    TrayAction::ToggleWindow | TrayAction::ShowWindow | TrayAction::Quit => return,
                 };
                 let _ = cmd_tx.send(cmd);
             })
         };
+        if let Some(instance) = instance {
+            instance.serve(tray::window_shower(cc, tray_tx.clone()));
+        }
         let tray = TrayController::spawn(cc, tray_tx, handler);
         let ctx = cc.egui_ctx.clone();
 
@@ -385,6 +389,11 @@ impl GreeRemoteApp {
                     if self.window_visible {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
+                    self.sync_tray();
+                }
+                // The viewport commands were already sent by `tray::window_shower`.
+                TrayAction::ShowWindow => {
+                    self.window_visible = true;
                     self.sync_tray();
                 }
                 // Executed directly by the tray's command handler.

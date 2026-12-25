@@ -3,10 +3,34 @@
 
 mod app;
 mod gree;
+mod single_instance;
 mod tray;
 mod ui;
 
 use std::net::Ipv4Addr;
+
+use single_instance::{PrimaryInstance, Startup};
+
+/// Returns `Err(())` when another instance is already running and was asked to show.
+/// If the check itself fails, the app still starts, just without the protection.
+fn claim_single_instance() -> Result<Option<PrimaryInstance>, ()> {
+    let Some(dir) = gree::storage::config_dir() else {
+        return Ok(None);
+    };
+    match single_instance::acquire(&dir) {
+        Ok(Startup::Primary(instance)) => Ok(Some(instance)),
+        Ok(Startup::AlreadyRunning) => {
+            if let Err(e) = single_instance::notify_running(&dir) {
+                eprintln!("Gree Remote is already running but did not respond: {e}");
+            }
+            Err(())
+        }
+        Err(e) => {
+            eprintln!("Single-instance check unavailable: {e}");
+            Ok(None)
+        }
+    }
+}
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
@@ -46,6 +70,10 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    let Ok(instance) = claim_single_instance() else {
+        return Ok(());
+    };
+
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_app_id("gree-remote-app")
         .with_inner_size([494.0, 750.0])
@@ -64,6 +92,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Gree Remote",
         options,
-        Box::new(|cc| Ok(Box::new(app::GreeRemoteApp::new(cc)))),
+        Box::new(|cc| Ok(Box::new(app::GreeRemoteApp::new(cc, instance)))),
     )
 }

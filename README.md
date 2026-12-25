@@ -51,6 +51,7 @@ Gree Smart Air Conditioners expose a local UDP JSON protocol on port `7000`, all
 | Live sensor & polling | Displays the unit's internal ambient temperature sensor (`TemSen`) with optional 10-second auto-refresh |
 | Timer & clock sync | Schedule power ON/OFF (`30m`, `1h`, `2h`, `3h`, or custom minutes) using the AC's native `setT` + clock sync (with automatic app-side fallback) |
 | Cross-platform System Tray | Minimizes to the system tray on **Linux** (`ksni`), **Windows 11**, and **macOS** (`tray-icon`) with quick Show/Hide, Power toggle, and Refresh actions |
+| Single instance | Launching the app again shows the window that is already running instead of opening a second copy |
 | CLI scan mode | Includes a `--scan` flag to discover, bind, and print device status directly in the terminal |
 
 ## Tech Stack
@@ -82,6 +83,7 @@ graph LR
 src/
 ├── main.rs            # Entry point (eframe native window & --scan CLI mode)
 ├── app.rs             # egui layout, state management, timer, and background worker
+├── single_instance.rs # Single-instance lock; a second launch shows the running window
 ├── tray.rs            # Cross-platform System Tray (ksni on Linux, tray-icon on Windows/macOS)
 ├── ui/
 │   ├── theme.rs       # Dark theme visuals and dynamic mode accent palette
@@ -169,7 +171,7 @@ cargo run -- --scan
 | `cargo run --release` | Build and launch the optimized desktop GUI |
 | `cargo run -- --scan` | Discover, bind, and print live AC status in the terminal |
 | `cargo run -- --scan --ip 192.168.1.100` | Probe a specific AC IP address directly |
-| `cargo test` | Run unit tests (ECB/GCM round-trips and Base64 decoding) |
+| `cargo test` | Run unit tests (ECB/GCM round-trips, Base64 decoding, and the single-instance lock) |
 
 ## Troubleshooting
 

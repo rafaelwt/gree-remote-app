@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use super::protocol::DeviceInfo;
 
-fn config_file_path() -> Option<PathBuf> {
+pub fn config_dir() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     let base = std::env::var_os("APPDATA").map(PathBuf::from)?;
 
@@ -23,7 +23,11 @@ fn config_file_path() -> Option<PathBuf> {
                 .map(|h| h.join(".config"))
         })?;
 
-    Some(base.join("gree-remote-app").join("devices.json"))
+    Some(base.join("gree-remote-app"))
+}
+
+fn config_file_path() -> Option<PathBuf> {
+    Some(config_dir()?.join("devices.json"))
 }
 
 pub fn load_devices() -> Vec<DeviceInfo> {

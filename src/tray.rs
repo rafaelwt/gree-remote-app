@@ -6,6 +6,8 @@ use eframe::egui;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     ToggleWindow,
+    /// Sent when a second launch asks this instance to come forward.
+    ShowWindow,
     SetPower(bool),
     Refresh,
     // Only routed through the enum on Linux; Windows/macOS exit directly.
@@ -67,7 +69,7 @@ mod platform {
                     return;
                 }
                 TrayAction::Quit => std::process::exit(0),
-                TrayAction::ToggleWindow => {}
+                TrayAction::ToggleWindow | TrayAction::ShowWindow => {}
             }
 
             let _ = self.tx.send(action);
@@ -253,11 +255,11 @@ mod platform {
     /// Native handle of the main window (Windows only). Used to show the window
     /// again directly, because `update` does not run while it is hidden.
     #[derive(Clone, Copy)]
-    struct NativeWindow(#[cfg_attr(not(target_os = "windows"), allow(dead_code))] Option<isize>);
+    pub(super) struct NativeWindow(#[cfg_attr(not(target_os = "windows"), allow(dead_code))] Option<isize>);
 
     impl NativeWindow {
         #[cfg(target_os = "windows")]
-        fn from_cc(cc: &eframe::CreationContext<'_>) -> Self {
+        pub(super) fn from_cc(cc: &eframe::CreationContext<'_>) -> Self {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
             let hwnd = cc.window_handle().ok().and_then(|h| match h.as_raw() {
                 RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
@@ -273,7 +275,7 @@ mod platform {
 
         #[cfg(target_os = "windows")]
         #[allow(unsafe_code)]
-        fn show(self) {
+        pub(super) fn show(self) {
             use windows_sys::Win32::Foundation::HWND;
             use windows_sys::Win32::UI::WindowsAndMessaging::{
                 IsIconic, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
@@ -281,7 +283,7 @@ mod platform {
             let Some(raw) = self.0 else { return };
             let hwnd = raw as HWND;
             // SAFETY: `hwnd` is the eframe root window, which lives for the whole
-            // process; tray events are dispatched on the UI thread that owns it.
+            // process, and both calls accept a window owned by another thread.
             unsafe {
                 let cmd = if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW };
                 ShowWindow(hwnd, cmd);
@@ -466,6 +468,29 @@ mod platform {
         }
 
         pub fn update(&self, _new_state: TrayState) {}
+    }
+}
+
+/// Returns a callback that shows and focuses the window from any thread. Unlike the
+/// tray toggle, it never hides a window that is already visible.
+pub fn window_shower(
+    cc: &eframe::CreationContext<'_>,
+    tx: Sender<TrayAction>,
+) -> impl Fn() + Send + 'static {
+    let ctx = cc.egui_ctx.clone();
+    #[cfg(target_os = "windows")]
+    let native = platform::NativeWindow::from_cc(cc);
+
+    move || {
+        // Same order as the tray toggle: a hidden Windows window must be shown
+        // natively before egui processes viewport commands again.
+        #[cfg(target_os = "windows")]
+        native.show();
+        let _ = tx.send(TrayAction::ShowWindow);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
     }
 }
 
