@@ -74,7 +74,7 @@ mod platform {
 
             let _ = self.tx.send(action);
             let on_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
-            let show = !self.state.window_visible;
+            let show = action == TrayAction::ShowWindow || !self.state.window_visible;
             self.ctx
                 .send_viewport_cmd(egui::ViewportCommand::Visible(show));
             if on_wayland {
@@ -275,7 +275,7 @@ mod platform {
 
         #[cfg(target_os = "windows")]
         #[allow(unsafe_code)]
-        pub(super) fn show(self) {
+        fn show(self) {
             use windows_sys::Win32::Foundation::HWND;
             use windows_sys::Win32::UI::WindowsAndMessaging::{
                 IsIconic, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
@@ -283,7 +283,7 @@ mod platform {
             let Some(raw) = self.0 else { return };
             let hwnd = raw as HWND;
             // SAFETY: `hwnd` is the eframe root window, which lives for the whole
-            // process, and both calls accept a window owned by another thread.
+            // process; tray events are dispatched on the UI thread that owns it.
             unsafe {
                 let cmd = if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW };
                 ShowWindow(hwnd, cmd);
@@ -293,6 +293,25 @@ mod platform {
 
         #[cfg(not(target_os = "windows"))]
         fn show(self) {}
+
+        /// Like `show`, but callable from any thread without waiting for the UI
+        /// thread. Focus is left to egui once the window is visible.
+        #[cfg(target_os = "windows")]
+        #[allow(unsafe_code)]
+        pub(super) fn show_async(self) {
+            use windows_sys::Win32::Foundation::HWND;
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                IsIconic, SW_RESTORE, SW_SHOW, ShowWindowAsync,
+            };
+            let Some(raw) = self.0 else { return };
+            let hwnd = raw as HWND;
+            // SAFETY: `hwnd` is the eframe root window, which lives for the whole
+            // process, and both calls accept a window owned by another thread.
+            unsafe {
+                let cmd = if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW };
+                ShowWindowAsync(hwnd, cmd);
+            }
+        }
     }
 
     fn toggle_window(
@@ -485,12 +504,26 @@ pub fn window_shower(
         // Same order as the tray toggle: a hidden Windows window must be shown
         // natively before egui processes viewport commands again.
         #[cfg(target_os = "windows")]
-        native.show();
+        native.show_async();
         let _ = tx.send(TrayAction::ShowWindow);
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         ctx.request_repaint();
+    }
+}
+
+/// Lets the running instance take the foreground. Windows only grants that right to
+/// the process the user just launched, so it must pass it on before notifying.
+#[cfg_attr(target_os = "windows", allow(unsafe_code))]
+pub fn allow_running_instance_to_focus() {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            ASFW_ANY, AllowSetForegroundWindow,
+        };
+        // SAFETY: takes no pointers; failure only means the taskbar button flashes.
+        unsafe { AllowSetForegroundWindow(ASFW_ANY) };
     }
 }
 

@@ -9,14 +9,14 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const LOCK_FILE: &str = "instance.lock";
 const PORT_FILE: &str = "instance.port";
 const SHOW_REQUEST: &[u8] = b"gree-remote-app:show\n";
 const SHOW_REPLY: &[u8] = b"ok\n";
 const IO_TIMEOUT: Duration = Duration::from_secs(1);
-const NOTIFY_ATTEMPTS: u32 = 20;
+const NOTIFY_DEADLINE: Duration = Duration::from_secs(2);
 const NOTIFY_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 pub enum Startup {
@@ -72,6 +72,7 @@ impl PrimaryInstance {
 
 fn handle_request(mut stream: TcpStream, on_show: &impl Fn()) -> io::Result<()> {
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
     let mut request = [0; SHOW_REQUEST.len()];
     stream.read_exact(&mut request)?;
     if request == SHOW_REQUEST {
@@ -82,17 +83,17 @@ fn handle_request(mut stream: TcpStream, on_show: &impl Fn()) -> io::Result<()> 
 }
 
 /// Asks the running instance to show its window. Retries because that instance may
-/// still be starting, in which case the port file can be missing or stale.
+/// still be starting, in which case the port file can be missing or stale. No attempt
+/// starts after `NOTIFY_DEADLINE`, so an unresponsive instance cannot stall the launch.
 pub fn notify_running(dir: &Path) -> io::Result<()> {
-    let mut result = request_show(dir);
-    for _ in 1..NOTIFY_ATTEMPTS {
-        if result.is_ok() {
-            break;
+    let deadline = Instant::now() + NOTIFY_DEADLINE;
+    loop {
+        let result = request_show(dir);
+        if result.is_ok() || Instant::now() + NOTIFY_RETRY_DELAY >= deadline {
+            return result;
         }
         thread::sleep(NOTIFY_RETRY_DELAY);
-        result = request_show(dir);
     }
-    result
 }
 
 fn request_show(dir: &Path) -> io::Result<()> {
@@ -103,6 +104,7 @@ fn request_show(dir: &Path) -> io::Result<()> {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&addr, IO_TIMEOUT)?;
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
     stream.write_all(SHOW_REQUEST)?;
     let mut reply = [0; SHOW_REPLY.len()];
     stream.read_exact(&mut reply)?;
@@ -168,6 +170,17 @@ mod tests {
         primary(&dir.0).serve(move || tx.send(()).unwrap());
         notify_running(&dir.0).unwrap();
         rx.recv_timeout(IO_TIMEOUT).unwrap();
+    }
+
+    #[test]
+    fn notify_gives_up_soon_when_the_running_instance_hangs() {
+        let dir = TempDir::new("hung");
+        // Accepts connections through the backlog but never replies.
+        let _hung = primary(&dir.0);
+
+        let start = Instant::now();
+        assert!(notify_running(&dir.0).is_err());
+        assert!(start.elapsed() < NOTIFY_DEADLINE + IO_TIMEOUT * 2);
     }
 
     #[test]

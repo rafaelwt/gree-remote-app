@@ -20,6 +20,7 @@ fn claim_single_instance() -> Result<Option<PrimaryInstance>, ()> {
     match single_instance::acquire(&dir) {
         Ok(Startup::Primary(instance)) => Ok(Some(instance)),
         Ok(Startup::AlreadyRunning) => {
+            tray::allow_running_instance_to_focus();
             if let Err(e) = single_instance::notify_running(&dir) {
                 eprintln!("Gree Remote is already running but did not respond: {e}");
             }
